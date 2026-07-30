@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Escape de la Casa Vacía — Fácil</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050608;color:#fff;font-family:Arial,sans-serif;touch-action:none}
+body{display:flex;flex-direction:column}
+#hud{height:60px;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:6px;background:#0d0f14;border-bottom:1px solid #30343d;font-size:13px}
+#gameWrap{flex:1;min-height:0;background:#050608}
+canvas{display:block;width:100%;height:100%;background:#11141b}
+#controls{height:190px;padding:10px 12px 14px;display:grid;grid-template-columns:1fr 125px;gap:12px;background:#0d0f14;border-top:1px solid #30343d}
+#dpad{display:grid;grid-template-columns:repeat(3,minmax(62px,88px));grid-template-rows:repeat(2,65px);gap:8px;align-content:center;justify-content:center}
+button{border:1px solid #555c69;border-radius:16px;background:#20252f;color:#fff;font-size:27px;font-weight:bold;min-height:58px;user-select:none;-webkit-user-select:none}
+button:active{transform:scale(.96);background:#333b49}
+#actions{display:flex;flex-direction:column;gap:10px;justify-content:center}
+#actions button{font-size:15px;padding:8px}
+#message{color:#f5d38c;font-weight:bold;text-align:center}
+</style>
+</head>
+<body>
+<div id="hud">
+  <span id="objective">Busca la llave amarilla</span>
+  <span id="message">Tienes 7 segundos</span>
+  <span id="battery">🔦 100%</span>
+</div>
+
+<div id="gameWrap"><canvas id="game" width="900" height="560"></canvas></div>
+
+<div id="controls">
+  <div id="dpad">
+    <div></div><button id="up">↑</button><div></div>
+    <button id="left">←</button><button id="down">↓</button><button id="right">→</button>
+  </div>
+  <div id="actions">
+    <button id="flashlight">🔦 Linterna</button>
+    <button id="restart">↻ Reiniciar</button>
+  </div>
+</div>
+
+<script>
+const canvas=document.getElementById("game"),ctx=canvas.getContext("2d");
+const objectiveEl=document.getElementById("objective");
+const messageEl=document.getElementById("message");
+const batteryEl=document.getElementById("battery");
+const W=canvas.width,H=canvas.height;
+
+// Casa más abierta y con puertas anchas.
+const walls=[
+{x:0,y:0,w:900,h:18},{x:0,y:542,w:900,h:18},{x:0,y:0,w:18,h:560},{x:882,y:0,w:18,h:560},
+{x:260,y:18,w:18,h:135},{x:260,y:245,w:18,h:297},
+{x:560,y:18,w:18,h:160},{x:560,y:270,w:18,h:272},
+{x:278,y:260,w:100,h:18},{x:470,y:260,w:90,h:18},
+{x:578,y:365,w:120,h:18},{x:790,y:365,w:92,h:18}
+];
+
+const furniture=[
+{x:60,y:65,w:95,h:48},{x:330,y:60,w:105,h:50},{x:650,y:60,w:100,h:50},
+{x:70,y:410,w:90,h:50},{x:335,y:410,w:95,h:50},{x:650,y:430,w:95,h:48}
+];
+
+let player,monster,keyItem,door,input,running,won,hasKey,battery,flashOn,awake,last,start,monsterTarget;
+
+function reset(){
+ player={x:75,y:495,r:12,speed:195};
+ monster={x:805,y:80,r:18,speed:46};
+ keyItem={x:390,y:330,taken:false};
+ door={x:840,y:455,w:42,h:70};
+ input={up:false,down:false,left:false,right:false};
+ running=true;won=false;hasKey=false;battery=100;flashOn=true;awake=false;
+ start=performance.now();last=start;monsterTarget={x:790,y:100};
+ objectiveEl.textContent="Busca la llave amarilla";
+ messageEl.textContent="Tienes 7 segundos";
+}
+reset();
+
+function circleRect(cx,cy,r,o){
+ const nx=Math.max(o.x,Math.min(cx,o.x+o.w)),ny=Math.max(o.y,Math.min(cy,o.y+o.h));
+ const dx=cx-nx,dy=cy-ny;return dx*dx+dy*dy<r*r;
+}
+function blocked(x,y,r){return walls.some(o=>circleRect(x,y,r,o))||furniture.some(o=>circleRect(x,y,r,o))}
+function move(e,dx,dy){
+ if(!blocked(e.x+dx,e.y,e.r))e.x+=dx;
+ if(!blocked(e.x,e.y+dy,e.r))e.y+=dy;
+}
+function lineBlocked(x1,y1,x2,y2){
+ for(let i=1;i<30;i++){const t=i/30,x=x1+(x2-x1)*t,y=y1+(y2-y1)*t;
+  if(walls.some(w=>x>w.x&&x<w.x+w.w&&y>w.y&&y<w.y+w.h))return true}
+ return false;
+}
+
+function update(dt,now){
+ if(!running)return;
+ let dx=(input.right?1:0)-(input.left?1:0),dy=(input.down?1:0)-(input.up?1:0);
+ if(dx||dy){const l=Math.hypot(dx,dy);move(player,dx/l*player.speed*dt,dy/l*player.speed*dt)}
+
+ if(flashOn&&battery>0){battery=Math.max(0,battery-dt*1.1);if(battery<=0)flashOn=false}
+ const elapsed=(now-start)/1000;
+ if(elapsed>7)awake=true;
+
+ const dist=Math.hypot(player.x-monster.x,player.y-monster.y);
+ const sees=awake&&dist<210&&!lineBlocked(monster.x,monster.y,player.x,player.y);
+ if(sees||dist<70){
+  const vx=player.x-monster.x,vy=player.y-monster.y,l=Math.hypot(vx,vy)||1;
+  move(monster,vx/l*monster.speed*1.25*dt,vy/l*monster.speed*1.25*dt);
+  messageEl.textContent="¡Corre! Te vio";
+ }else if(awake){
+  if(Math.hypot(monster.x-monsterTarget.x,monster.y-monsterTarget.y)<20)
+    monsterTarget={x:650+Math.random()*170,y:55+Math.random()*210};
+  const vx=monsterTarget.x-monster.x,vy=monsterTarget.y-monster.y,l=Math.hypot(vx,vy)||1;
+  move(monster,vx/l*monster.speed*.35*dt,vy/l*monster.speed*.35*dt);
+  messageEl.textContent="Escuchas pasos";
+ }else{
+  messageEl.textContent="Tienes "+Math.max(0,Math.ceil(7-elapsed))+" segundos";
+ }
+
+ if(!keyItem.taken&&Math.hypot(player.x-keyItem.x,player.y-keyItem.y)<30){
+  keyItem.taken=true;hasKey=true;objectiveEl.textContent="Ve a la puerta verde";
+ }
+
+ if(circleRect(player.x,player.y,player.r,door)){
+  if(hasKey){running=false;won=true;objectiveEl.textContent="¡Escapaste!"}
+  else objectiveEl.textContent="Falta la llave amarilla";
+ }
+
+ if(Math.hypot(player.x-monster.x,player.y-monster.y)<player.r+monster.r+2){
+  running=false;won=false;objectiveEl.textContent="El monstruo te atrapó";
+ }
+ batteryEl.textContent="🔦 "+Math.ceil(battery)+"%";
+}
+
+function draw(){
+ ctx.clearRect(0,0,W,H);
+ ctx.fillStyle="#161a22";ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle="#202632";ctx.lineWidth=1;
+ for(let x=20;x<W;x+=35){ctx.beginPath();ctx.moveTo(x,18);ctx.lineTo(x,H-18);ctx.stroke()}
+ for(let y=20;y<H;y+=35){ctx.beginPath();ctx.moveTo(18,y);ctx.lineTo(W-18,y);ctx.stroke()}
+
+ ctx.fillStyle="rgba(255,255,255,.25)";ctx.font="17px Arial";
+ ctx.fillText("SALA",70,42);ctx.fillText("COCINA",330,42);ctx.fillText("DORMITORIO",650,42);
+ ctx.fillText("PASILLO",335,305);ctx.fillText("SALIDA",795,525);
+
+ ctx.fillStyle="#676d79";walls.forEach(o=>ctx.fillRect(o.x,o.y,o.w,o.h));
+ ctx.fillStyle="#323844";furniture.forEach(o=>{ctx.fillRect(o.x,o.y,o.w,o.h);ctx.strokeStyle="#4b5361";ctx.strokeRect(o.x,o.y,o.w,o.h)});
+
+ ctx.fillStyle=hasKey?"#25b965":"#2e6b49";ctx.fillRect(door.x,door.y,door.w,door.h);
+ ctx.fillStyle="#f2d978";ctx.beginPath();ctx.arc(door.x+8,door.y+35,4,0,Math.PI*2);ctx.fill();
+
+ if(!keyItem.taken){
+  ctx.strokeStyle="#ffd84d";ctx.lineWidth=6;
+  ctx.beginPath();ctx.arc(keyItem.x-7,keyItem.y,8,0,Math.PI*2);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(keyItem.x+1,keyItem.y);ctx.lineTo(keyItem.x+22,keyItem.y);ctx.lineTo(keyItem.x+22,keyItem.y+9);ctx.stroke();
+  ctx.fillStyle="#ffe78b";ctx.font="15px Arial";ctx.fillText("LLAVE",keyItem.x-25,keyItem.y-17);
+ }
+
+ ctx.fillStyle="#f0f1f4";ctx.beginPath();ctx.arc(player.x,player.y,player.r,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#111";ctx.beginPath();ctx.arc(player.x-4,player.y-2,2,0,Math.PI*2);ctx.arc(player.x+4,player.y-2,2,0,Math.PI*2);ctx.fill();
+
+ ctx.fillStyle="#050506";ctx.beginPath();ctx.arc(monster.x,monster.y,monster.r,0,Math.PI*2);ctx.fill();
+ if(awake){ctx.fillStyle="#eb1743";ctx.beginPath();ctx.arc(monster.x-7,monster.y-5,3,0,Math.PI*2);ctx.arc(monster.x+7,monster.y-5,3,0,Math.PI*2);ctx.fill()}
+
+ // Más claridad que antes.
+ const radius=flashOn?280:125;
+ const g=ctx.createRadialGradient(player.x,player.y,45,player.x,player.y,radius);
+ g.addColorStop(0,"rgba(0,0,0,0)");g.addColorStop(.72,"rgba(0,0,0,.16)");g.addColorStop(1,"rgba(0,0,0,.82)");
+ ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+
+ if(!running){
+  ctx.fillStyle="rgba(0,0,0,.8)";ctx.fillRect(0,0,W,H);
+  ctx.textAlign="center";ctx.font="bold 54px Arial";ctx.fillStyle=won?"#c9f7d9":"#ffc1c9";
+  ctx.fillText(won?"¡GANASTE!":"TE ATRAPÓ",W/2,H/2-15);
+  ctx.font="23px Arial";ctx.fillStyle="#fff";ctx.fillText("Pulsa Reiniciar",W/2,H/2+35);ctx.textAlign="left";
+ }
+}
+
+function loop(now){const dt=Math.min((now-last)/1000,.035);last=now;update(dt,now);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+["up","down","left","right"].forEach(id=>{
+ const b=document.getElementById(id);
+ const on=e=>{e.preventDefault();input[id]=true};
+ const off=e=>{e.preventDefault();input[id]=false};
+ b.addEventListener("pointerdown",on);b.addEventListener("pointerup",off);
+ b.addEventListener("pointercancel",off);
+});
+document.addEventListener("pointerup",()=>{input.up=input.down=input.left=input.right=false});
+document.getElementById("flashlight").addEventListener("click",()=>{if(battery>0)flashOn=!flashOn});
+document.getElementById("restart").addEventListener("click",reset);
+</script>
+</body>
+</html>
